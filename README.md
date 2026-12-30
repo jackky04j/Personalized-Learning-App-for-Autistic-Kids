@@ -115,7 +115,7 @@ Known boundaries include:
 
 ## Repository and publication notes
 
-Build output, local SDK configuration, signing material, Firebase service credentials, generated logs, and the supplied academic presentation and reports are not part of this clean copy. Generated log files and directories are ignored; the curated [Changelog](CHANGELOG.md) remains tracked.
+Build output, local SDK configuration, signing material, Firebase service credentials, generated logs, and the supplied academic presentation and reports are not part of this clean copy.
 
 The included [LICENSE](LICENSE) is proprietary and all-rights-reserved. Public visibility on GitHub does not grant permission to reuse or redistribute the software. Confirm all listed rights holders' authorization before publishing this repository publicly.
 
