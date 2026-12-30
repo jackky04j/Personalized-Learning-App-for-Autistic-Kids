@@ -1,0 +1,32 @@
+name: pippo_learn
+description: >-
+  Personalized Learning App for Autistic Kids (Pippo Learn) — an adaptive,
+  multisensory, offline-first Flutter Android application with coordinate-based
+  handwriting tracing evaluation, gamified rewards, and a guardian dashboard.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  provider: ^6.1.2
+  sqflite: ^2.3.3+1
+  path: ^1.9.0
+  crypto: ^3.0.3
+  flutter_tts: ^4.2.0
+  shared_preferences: ^2.3.2
+  firebase_core: ^3.6.0
+  firebase_auth: ^5.3.1
+  cloud_firestore: ^5.4.4
+  speech_to_text: ^7.5.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

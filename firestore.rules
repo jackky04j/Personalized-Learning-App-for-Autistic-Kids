@@ -1,0 +1,510 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — BrightStep / Pippo Learn
+// ===============================================================
+//
+// Privacy Posture:
+//   - Strict child-data privacy: ALL collections are strictly scoped
+//     to the owning authenticated guardian/educator account (`uid`).
+//   - Zero public read/write access; zero cross-account read/write access.
+//   - Default deny on all unmatched paths.
+//   - Offline-first compatible: timestamp fields are strictly type-checked
+//     (`is timestamp`) without rejecting older client-queued timestamps.
+//
+// Collection: /accounts/{uid}
+// Document ID: Firebase Auth UID of the parent / caregiver / educator
+// Fields:
+//   - uid: string (required, immutable, must equal {uid} and request.auth.uid)
+//   - displayName: string (required, length 1..80)
+//   - email: string (required, valid email format, length 3..120)
+//   - role: string (required, enum: 'parent' | 'caregiver' | 'educator')
+//     Note: Non-privileged self-descriptor only; grants no cross-account access.
+//   - activeChildId: string | null (optional, length <= 80 when string)
+//   - createdAt: timestamp (required, immutable on update)
+//   - updatedAt: timestamp (required)
+//
+// Collection: /accounts/{uid}/children/{childId}
+// Document ID: Unique child profile ID (1..80 chars)
+// Fields:
+//   - id: string (required, immutable, length 1..80, must equal {childId})
+//   - ownerUid: string (required, immutable, must equal {uid} and request.auth.uid)
+//   - name: string (required, length 1..60)
+//   - ageYears: int (required, range 1..18)
+//   - avatarColorHex: string (required, hex color string, length 4..12)
+//   - sensoryProfile: map (required, exact keys):
+//       - audioEnabled: bool
+//       - voiceGender: string ('female' | 'male')
+//       - speechRate: number (0.2..1.0)
+//       - speechPitch: number (0.5..2.0)
+//       - volume: number (0.0..1.0)
+//       - reducedMotion: bool
+//       - highContrast: bool
+//       - difficultyMode: string ('easy' | 'adaptive' | 'standard' | 'paperExact')
+//       - dailyGoalLessons: int (1..20)
+//       - sessionLimitMinutes: int (5..120)
+//   - assignedTaskKeys: list<string> (required, size <= 20, each string 1..64 chars)
+//   - streakCount: int (required, range 0..100000)
+//   - lastActiveDate: string (required, length 0..16)
+//   - totalStars: int (required, range 0..10000000)
+//   - totalSessions: int (required, range 0..10000000)
+//   - createdAt: timestamp (required, immutable on update)
+//   - updatedAt: timestamp (required)
+//
+// Collection: /accounts/{uid}/children/{childId}/progress/{itemKey}
+// Document ID: Curriculum item key (1..64 chars)
+// Fields:
+//   - itemKey: string (required, immutable, length 1..64, must equal {itemKey})
+//   - module: string (required, enum: 'alphabets' | 'numbers' | 'shapes' | 'lines' | 'poems' | 'colors' | 'games')
+//   - bestStars: int (required, range 0..5)
+//   - attemptsCount: int (required, range 0..10000000)
+//   - bestAccuracyPx: number (required, range 0..1000000)
+//   - lastAccuracyPx: number (required, range 0..1000000)
+//   - completedStages: int (required, range 0..15)
+//   - needsSupport: bool (required)
+//   - updatedAt: timestamp (required)
+//
+// Collection: /accounts/{uid}/children/{childId}/attempts/{attemptId}
+// Access: Append-only telemetry log (read, create, delete by owner; update DENIED)
+// Fields:
+//   - itemKey: string (required, length 1..64)
+//   - module: string (required, enum: 'alphabets' | 'numbers' | 'shapes' | 'lines' | 'poems' | 'colors' | 'games' | 'calm')
+//   - stage: string (required, enum: 'recognize' | 'guidedTrace' | 'freehand' | 'match' | 'memory' | 'poem' | 'calm')
+//   - stars: int (required, range 1..5)
+//   - avgDeviationPx: number (required, range 0..1000000)
+//   - coverageRatio: number (required, range 0..1)
+//   - durationMs: int (required, range 0..3600000)
+//   - timestamp: timestamp (required)
+//
+// Collection: /accounts/{uid}/children/{childId}/badges/{badgeId}
+// Access: Unlock log (read, create, delete by owner; update DENIED)
+// Fields:
+//   - badgeId: string (required, length 1..64, must equal {badgeId})
+//   - unlockedAt: timestamp (required)
+//
+// Collection: /accounts/{uid}/children/{childId}/schedules/{scheduleId}
+// Document ID: Schedule ID (1..64 chars)
+// Fields:
+//   - id: string (required, immutable, length 1..64, must equal {scheduleId})
+//   - title: string (required, length 1..60)
+//   - module: string (required, length 1..32)
+//   - hour: int (required, range 0..23)
+//   - minute: int (required, range 0..59)
+//   - daysOfWeek: list<int> (required, size <= 7, each element int 0..7)
+//     Supports both JS 0..6 (Sun..Sat) and ISO/Dart DateTime.weekday 1..7 (Mon..Sun).
+//   - enabled: bool (required)
+//   - updatedAt: timestamp (required)
+//
+// Collection: /accounts/{uid}/children/{childId}/sessions/{sessionId}
+// Document ID: Session / date document ID
+// Fields:
+//   - dateKey: string (required, length 8..12)
+//   - durationSeconds: int (required, range 0..86400)
+//   - lessonsCompleted: int (required, range 0..500)
+//   - calmBreaksTaken: int (required, range 0..100)
+//   - updatedAt: timestamp (required)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request comes from an authenticated user.
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the account path.
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Verify all required keys exist on a map.
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Verify no extraneous/unexpected keys exist on a map.
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Verify immutable fields were not modified on update.
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate a string value within inclusive [minLen, maxLen] bounds.
+    function validString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate an optional field that may be omitted, null, or a bounded string.
+    function validOptionalNullableString(data, field, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // Validate a timestamp value (rejects strings, numbers, nulls, maps).
+    function validTimestamp(val) {
+      return val is timestamp;
+    }
+
+    // Validate an integer within inclusive [minVal, maxVal] bounds.
+    function validIntRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    // Validate a number (int or float) within inclusive [minVal, maxVal] bounds.
+    // Note: In CEL, comparisons with NaN always return false.
+    function validNumberRange(val, minVal, maxVal) {
+      return val is number && val >= minVal && val <= maxVal;
+    }
+
+    // Validate email format.
+    function isValidEmail(email) {
+      return email is string &&
+             email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    // Validate hex color strings (e.g. #FFF, #RRGGBB, #AARRGGBB, 0xFFRRGGBB).
+    function isValidHexColor(hex) {
+      return validString(hex, 4, 12) &&
+             hex.matches('^(#|0[xX])?[0-9a-fA-F]{3,8}$');
+    }
+
+    // Deep array element validator for bounded string lists (short-circuits on index).
+    function isValidStringAt(list, idx, minLen, maxLen) {
+      return list.size() <= idx || validString(list[idx], minLen, maxLen);
+    }
+
+    // Validate assignedTaskKeys list (max 20 items, each string 1..64 chars).
+    function isValidTaskKeyList(list) {
+      return list is list &&
+             list.size() <= 20 &&
+             isValidStringAt(list, 0, 1, 64) &&
+             isValidStringAt(list, 1, 1, 64) &&
+             isValidStringAt(list, 2, 1, 64) &&
+             isValidStringAt(list, 3, 1, 64) &&
+             isValidStringAt(list, 4, 1, 64) &&
+             isValidStringAt(list, 5, 1, 64) &&
+             isValidStringAt(list, 6, 1, 64) &&
+             isValidStringAt(list, 7, 1, 64) &&
+             isValidStringAt(list, 8, 1, 64) &&
+             isValidStringAt(list, 9, 1, 64) &&
+             isValidStringAt(list, 10, 1, 64) &&
+             isValidStringAt(list, 11, 1, 64) &&
+             isValidStringAt(list, 12, 1, 64) &&
+             isValidStringAt(list, 13, 1, 64) &&
+             isValidStringAt(list, 14, 1, 64) &&
+             isValidStringAt(list, 15, 1, 64) &&
+             isValidStringAt(list, 16, 1, 64) &&
+             isValidStringAt(list, 17, 1, 64) &&
+             isValidStringAt(list, 18, 1, 64) &&
+             isValidStringAt(list, 19, 1, 64);
+    }
+
+    // Deep array element validator for weekday integers (0..7).
+    function isValidWeekdayAt(list, idx) {
+      return list.size() <= idx || validIntRange(list[idx], 0, 7);
+    }
+
+    // Validate daysOfWeek list (max 7 items, each int 0..7).
+    function isValidDaysOfWeek(list) {
+      return list is list &&
+             list.size() <= 7 &&
+             isValidWeekdayAt(list, 0) &&
+             isValidWeekdayAt(list, 1) &&
+             isValidWeekdayAt(list, 2) &&
+             isValidWeekdayAt(list, 3) &&
+             isValidWeekdayAt(list, 4) &&
+             isValidWeekdayAt(list, 5) &&
+             isValidWeekdayAt(list, 6);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidAccount(data, pathUid) {
+      let allowedKeys = [
+        'uid',
+        'displayName',
+        'email',
+        'role',
+        'activeChildId',
+        'createdAt',
+        'updatedAt'
+      ];
+      let requiredKeys = [
+        'uid',
+        'displayName',
+        'email',
+        'role',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, allowedKeys) &&
+             hasRequiredFields(data, requiredKeys) &&
+             data.uid is string &&
+             data.uid == pathUid &&
+             data.uid == request.auth.uid &&
+             validString(data.displayName, 1, 80) &&
+             validString(data.email, 3, 120) &&
+             isValidEmail(data.email) &&
+             data.role in ['parent', 'caregiver', 'educator'] &&
+             validOptionalNullableString(data, 'activeChildId', 80) &&
+             validTimestamp(data.createdAt) &&
+             validTimestamp(data.updatedAt);
+    }
+
+    function isValidSensoryProfile(profile) {
+      let keys = [
+        'audioEnabled',
+        'voiceGender',
+        'speechRate',
+        'speechPitch',
+        'volume',
+        'reducedMotion',
+        'highContrast',
+        'difficultyMode',
+        'dailyGoalLessons',
+        'sessionLimitMinutes'
+      ];
+      return profile is map &&
+             hasOnlyAllowedFields(profile, keys) &&
+             hasRequiredFields(profile, keys) &&
+             profile.audioEnabled is bool &&
+             profile.voiceGender in ['female', 'male'] &&
+             validNumberRange(profile.speechRate, 0.2, 1.0) &&
+             validNumberRange(profile.speechPitch, 0.5, 2.0) &&
+             validNumberRange(profile.volume, 0.0, 1.0) &&
+             profile.reducedMotion is bool &&
+             profile.highContrast is bool &&
+             profile.difficultyMode in ['easy', 'adaptive', 'standard', 'paperExact'] &&
+             validIntRange(profile.dailyGoalLessons, 1, 20) &&
+             validIntRange(profile.sessionLimitMinutes, 5, 120);
+    }
+
+    function isValidChild(data, pathUid, pathChildId) {
+      let keys = [
+        'id',
+        'ownerUid',
+        'name',
+        'ageYears',
+        'avatarColorHex',
+        'sensoryProfile',
+        'assignedTaskKeys',
+        'streakCount',
+        'lastActiveDate',
+        'totalStars',
+        'totalSessions',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, keys) &&
+             hasRequiredFields(data, keys) &&
+             validString(data.id, 1, 80) &&
+             data.id == pathChildId &&
+             data.ownerUid is string &&
+             data.ownerUid == pathUid &&
+             data.ownerUid == request.auth.uid &&
+             validString(data.name, 1, 60) &&
+             validIntRange(data.ageYears, 1, 18) &&
+             isValidHexColor(data.avatarColorHex) &&
+             isValidSensoryProfile(data.sensoryProfile) &&
+             isValidTaskKeyList(data.assignedTaskKeys) &&
+             validIntRange(data.streakCount, 0, 100000) &&
+             validString(data.lastActiveDate, 0, 16) &&
+             validIntRange(data.totalStars, 0, 10000000) &&
+             validIntRange(data.totalSessions, 0, 10000000) &&
+             validTimestamp(data.createdAt) &&
+             validTimestamp(data.updatedAt);
+    }
+
+    function isValidProgress(data, pathItemKey) {
+      let keys = [
+        'itemKey',
+        'module',
+        'bestStars',
+        'attemptsCount',
+        'bestAccuracyPx',
+        'lastAccuracyPx',
+        'completedStages',
+        'needsSupport',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, keys) &&
+             hasRequiredFields(data, keys) &&
+             validString(data.itemKey, 1, 64) &&
+             data.itemKey == pathItemKey &&
+             data.module in ['alphabets', 'numbers', 'shapes', 'lines', 'poems', 'colors', 'games'] &&
+             validIntRange(data.bestStars, 0, 5) &&
+             validIntRange(data.attemptsCount, 0, 10000000) &&
+             validNumberRange(data.bestAccuracyPx, 0, 1000000) &&
+             validNumberRange(data.lastAccuracyPx, 0, 1000000) &&
+             validIntRange(data.completedStages, 0, 15) &&
+             data.needsSupport is bool &&
+             validTimestamp(data.updatedAt);
+    }
+
+    function isValidAttempt(data) {
+      let keys = [
+        'itemKey',
+        'module',
+        'stage',
+        'stars',
+        'avgDeviationPx',
+        'coverageRatio',
+        'durationMs',
+        'timestamp'
+      ];
+      return hasOnlyAllowedFields(data, keys) &&
+             hasRequiredFields(data, keys) &&
+             validString(data.itemKey, 1, 64) &&
+             data.module in ['alphabets', 'numbers', 'shapes', 'lines', 'poems', 'colors', 'games', 'calm'] &&
+             data.stage in ['recognize', 'guidedTrace', 'freehand', 'match', 'memory', 'poem', 'calm'] &&
+             validIntRange(data.stars, 1, 5) &&
+             validNumberRange(data.avgDeviationPx, 0, 1000000) &&
+             validNumberRange(data.coverageRatio, 0, 1) &&
+             validIntRange(data.durationMs, 0, 3600000) &&
+             validTimestamp(data.timestamp);
+    }
+
+    function isValidBadge(data, pathBadgeId) {
+      let keys = ['badgeId', 'unlockedAt'];
+      return hasOnlyAllowedFields(data, keys) &&
+             hasRequiredFields(data, keys) &&
+             validString(data.badgeId, 1, 64) &&
+             data.badgeId == pathBadgeId &&
+             validTimestamp(data.unlockedAt);
+    }
+
+    function isValidSchedule(data, pathScheduleId) {
+      let keys = [
+        'id',
+        'title',
+        'module',
+        'hour',
+        'minute',
+        'daysOfWeek',
+        'enabled',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, keys) &&
+             hasRequiredFields(data, keys) &&
+             validString(data.id, 1, 64) &&
+             data.id == pathScheduleId &&
+             validString(data.title, 1, 60) &&
+             validString(data.module, 1, 32) &&
+             validIntRange(data.hour, 0, 23) &&
+             validIntRange(data.minute, 0, 59) &&
+             isValidDaysOfWeek(data.daysOfWeek) &&
+             data.enabled is bool &&
+             validTimestamp(data.updatedAt);
+    }
+
+    function isValidSession(data) {
+      let keys = [
+        'dateKey',
+        'durationSeconds',
+        'lessonsCompleted',
+        'calmBreaksTaken',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, keys) &&
+             hasRequiredFields(data, keys) &&
+             validString(data.dateKey, 8, 12) &&
+             validIntRange(data.durationSeconds, 0, 86400) &&
+             validIntRange(data.lessonsCompleted, 0, 500) &&
+             validIntRange(data.calmBreaksTaken, 0, 100) &&
+             validTimestamp(data.updatedAt);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. Guardian / Educator Accounts (contains PII — owner-only)
+    match /accounts/{uid} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) &&
+                       isValidAccount(request.resource.data, uid);
+      allow update: if isOwner(uid) &&
+                       isValidAccount(request.resource.data, uid) &&
+                       areImmutableFieldsUnchanged(['uid', 'createdAt']);
+      allow delete: if isOwner(uid);
+
+      // 2. Child Profiles (sensitive child data — owner-only)
+      match /children/{childId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+                         isValidChild(request.resource.data, uid, childId);
+        allow update: if isOwner(uid) &&
+                         isValidChild(request.resource.data, uid, childId) &&
+                         areImmutableFieldsUnchanged(['id', 'ownerUid', 'createdAt']);
+        allow delete: if isOwner(uid);
+
+        // 3. Per-Item Learning Progress
+        match /progress/{itemKey} {
+          allow read: if isOwner(uid);
+          allow create: if isOwner(uid) &&
+                           isValidProgress(request.resource.data, itemKey);
+          allow update: if isOwner(uid) &&
+                           isValidProgress(request.resource.data, itemKey) &&
+                           areImmutableFieldsUnchanged(['itemKey']);
+          allow delete: if isOwner(uid);
+        }
+
+        // 4. Append-Only Attempt Telemetry Log (update denied)
+        match /attempts/{attemptId} {
+          allow read: if isOwner(uid);
+          allow create: if isOwner(uid) &&
+                           isValidAttempt(request.resource.data);
+          allow update: if false;
+          allow delete: if isOwner(uid);
+        }
+
+        // 5. Milestone Badges (update denied)
+        match /badges/{badgeId} {
+          allow read: if isOwner(uid);
+          allow create: if isOwner(uid) &&
+                           isValidBadge(request.resource.data, badgeId);
+          allow update: if false;
+          allow delete: if isOwner(uid);
+        }
+
+        // 6. Daily Learning Schedules
+        match /schedules/{scheduleId} {
+          allow read: if isOwner(uid);
+          allow create: if isOwner(uid) &&
+                           isValidSchedule(request.resource.data, scheduleId);
+          allow update: if isOwner(uid) &&
+                           isValidSchedule(request.resource.data, scheduleId) &&
+                           areImmutableFieldsUnchanged(['id']);
+          allow delete: if isOwner(uid);
+        }
+
+        // 7. Daily Session & Screen-Time Summaries
+        match /sessions/{sessionId} {
+          allow read: if isOwner(uid);
+          allow create: if isOwner(uid) &&
+                           isValidSession(request.resource.data);
+          allow update: if isOwner(uid) &&
+                           isValidSession(request.resource.data);
+          allow delete: if isOwner(uid);
+        }
+      }
+    }
+
+    // Default deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

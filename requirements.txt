@@ -1,0 +1,14 @@
+# Pippo Learn is a Flutter/Dart app; it has no Python package requirements.
+# Flutter packages and their versions are defined in pubspec.yaml and pubspec.lock.
+#
+# Toolchain for local development:
+# - Flutter stable SDK compatible with the Dart SDK constraint in pubspec.yaml
+# - Android SDK and JDK 17 to build/run on Android
+#
+# From the repository root:
+#   flutter pub get
+#   flutter analyze
+#   flutter test
+#   flutter run
+#
+# This file is informational. Do not install it with pip.
